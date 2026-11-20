@@ -52,7 +52,7 @@ final class PanelGeometryTests: XCTestCase {
 
         let dock = PanelGeometry.dockTargetFrame(contentWidth: 620, on: screen, metrics: metrics)
 
-        XCTAssertEqual(dock.minY, -12, "bottomGap 8 − shadowPadding 20，与档位高度无关")
+        XCTAssertEqual(dock.minY, -20, "bottomGap 0 − shadowPadding 20，与档位高度无关")
         XCTAssertEqual(dock.height, 94, "中档 54 + 2×20")
     }
 
@@ -350,7 +350,7 @@ final class PanelGeometryTests: XCTestCase {
         XCTAssertEqual(DockPanelHeight.default, DockPanelHeight.native)
         XCTAssertEqual(DockPanelHeight.native.metrics, PanelLayoutMetrics(
             panelHeight: 54, shadowPadding: 20, windowHeight: 94,
-            bottomGap: 8, outerMargin: 12, capsuleWidth: 54, capsuleGap: 8,
+            bottomGap: 0, outerMargin: 12, capsuleWidth: 54, capsuleGap: 8,
             minimumDockWidth: 120, minimumDrawerExtent: 120
         ))
         XCTAssertEqual(PanelLayoutMetrics.tungstenEdge, DockPanelHeight.native.metrics)
@@ -575,7 +575,7 @@ final class PanelGeometryTests: XCTestCase {
         // 否则被抬起的窗口底边和新任务条对不上。
         let screenMinY: CGFloat = -400
         let tops = [40, 54, 80].map { DockPanelHeight(clamping: $0).metrics }.map { screenMinY + $0.bottomGap + $0.panelHeight }
-        XCTAssertEqual(tops, [-352, -338, -312])
+        XCTAssertEqual(tops, [-360, -346, -320])
         XCTAssertEqual(tops, tops.sorted(), "抬升目标随条高单调上升")
     }
 

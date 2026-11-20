@@ -60,7 +60,9 @@ struct DockPanelHeight: Equatable {
             // Written as an expression, not a literal: the relation used to live only in a
             // comment and is exactly what a height change forgets.
             windowHeight: points + 2 * PanelLayoutMetrics.shadowPadding,
-            bottomGap: 8,
+            // Windows-like placement: the visible plate sits flush with the screen bottom;
+            // the transparent shadow padding extends below the display instead of lifting the bar.
+            bottomGap: 0,
             outerMargin: 12,
             capsuleWidth: points,
             capsuleGap: 8,

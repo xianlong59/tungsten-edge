@@ -19,6 +19,14 @@ final class DebugSwitchTests: XCTestCase {
         XCTAssertTrue(s.isEnabled(in: [s.rawValue: "1"]))
     }
 
+    func testWindowLiftAnimationIsOptIn() {
+        let control = DebugSwitch.windowLiftAnim
+        XCTAssertEqual(control.kind, .trace)
+        XCTAssertFalse(control.isEnabled(in: [:]))
+        XCTAssertFalse(control.isEnabled(in: [control.rawValue: "0"]))
+        XCTAssertTrue(control.isEnabled(in: [control.rawValue: "1"]))
+    }
+
     func testAcceptedBalancedInsetsAreEnabledWithoutLaunchOverrides() {
         let control = DebugSwitch.stripBalancedInsets
         XCTAssertTrue(control.isEnabled(in: [:]))

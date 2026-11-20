@@ -947,8 +947,8 @@ final class WindowLiftAvoidanceController {
         )
         rememberUserFrames(result.onScreenFrames, contexts: contexts)
 
-        // 每块屏各自的候选；跨屏窗口只归面积主体所在的那块屏。只有前台 app 的窗口会抬，
-        // 所以按屏序取第一个能过全部闸的候选即可。
+        // 每块屏各自的候选；跨屏窗口只归面积主体所在的那块屏。后台 app 的贴底窗口
+        // 也按同一规则避让，按屏序取第一个能过全部闸的候选即可。
         let screenCGFrames = contexts.map(\.screenCGFrame)
         for (index, context) in contexts.enumerated() {
             guard let candidate = result.candidatesByScreenIndex[index],
@@ -962,6 +962,16 @@ final class WindowLiftAvoidanceController {
                 return
             }
         }
+    }
+
+    static func applicationMeetsLiftRequirements(
+        isActive: Bool,
+        isTerminated: Bool,
+        activationPolicy: NSApplication.ActivationPolicy
+    ) -> Bool {
+        // 多显示器下，切到另一块屏后原窗口会变成后台；后台窗口也要避让。
+        _ = isActive
+        return !isTerminated && (activationPolicy == .regular || activationPolicy == .accessory)
     }
 
     /// 返回 true = 这个候选已被处理（抬起或已在会话里），后面的屏不用再看。
@@ -1018,9 +1028,11 @@ final class WindowLiftAvoidanceController {
                   includesTiles: includesTiles
               ),
               let app = NSRunningApplication(processIdentifier: candidate.key.pid),
-              app.isActive,
-              !app.isTerminated,
-              app.activationPolicy == .regular || app.activationPolicy == .accessory else {
+              Self.applicationMeetsLiftRequirements(
+                  isActive: app.isActive,
+                  isTerminated: app.isTerminated,
+                  activationPolicy: app.activationPolicy
+              ) else {
             return false
         }
 

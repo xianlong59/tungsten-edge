@@ -71,7 +71,7 @@ enum DebugSwitch: String, CaseIterable, Sendable {
     case scrollReverser = "DOCK_SCROLL_REVERSER"
     /// 最大化窗口避让
     case windowLift = "DOCK_WINDOW_LIFT"
-    /// 避让用动画写 frame
+    /// 避让用动画写 frame。默认一次性写入，=1 才启用动画，避免动画途中 AX 瞬断。
     case windowLiftAnim = "DOCK_WINDOW_LIFT_ANIM"
     /// Window lift also covers bottom-docked tiles (halves / quarters); =0 lifts maximized windows only.
     case windowLiftTiles = "DOCK_WINDOW_LIFT_TILES"
@@ -187,13 +187,13 @@ enum DebugSwitch: String, CaseIterable, Sendable {
              .handoffActivePrediction, .staleActiveGuard, .dragLanding, .liquidGlass, .liquidGlassDockRefraction,
              .liquidGlassDiagonalHighlight, .liquidGlassHighlightBoost, .stripBalancedInsets,
              .spaceIntent, .fullscreenIntent, .fullscreenSlsVerdict, .overlayWindowWatch, .spaceMembershipRepair,
-             .overlaySpace, .scrollReverser, .windowLift, .windowLiftAnim, .windowLiftTiles,
+             .overlaySpace, .scrollReverser, .windowLift, .windowLiftTiles,
              .menuHoverSuspend, .hoverMonitorLean, .stripHoverPoll, .resizeCursor, .barArrowCursor, .chipPressDown, .titleSettle,
              .finderReopenEvent:
             return .killSwitch
         case .displayTrace, .launchTrace, .chipProbe, .clickTrace,
              .hoverTrace, .edgehoverTrace, .stripWheelTrace, .chipAnimTrace, .labelProbe,
-             .spaceIntentTrace, .scrollReverserTrace, .windowLiftTrace, .minimizeAppFallback,
+             .spaceIntentTrace, .scrollReverserTrace, .windowLiftAnim, .windowLiftTrace, .minimizeAppFallback,
              .simulateNoDestroy:
             return .trace
         case .reconcileAxTimeoutMs, .seedAxTimeoutMs, .dragFlightMs, .labelAnim, .inventoryLog,

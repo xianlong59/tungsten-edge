@@ -1793,4 +1793,99 @@ final class WindowLiftAvoidanceTests: XCTestCase {
         )
         XCTAssertNil(WindowLiftAvoidance.owningContextIndex(for: .zero, screenCGFrames: [left]))
     }
+
+    // MARK: - Non-settable AXSize (Electron / tab-group windows)
+
+    func testShouldSkipNonSettableSizeMatchesOnlyUnchangedParkedFrame() {
+        let maximized = CGRect(x: 0, y: 0, width: 1512, height: 949)
+        XCTAssertFalse(WindowLiftAvoidance.shouldSkipNonSettableSize(maximized, suppressedFrame: nil))
+        XCTAssertTrue(WindowLiftAvoidance.shouldSkipNonSettableSize(maximized, suppressedFrame: maximized))
+        // 回读 ±2pt 容差内仍视为同一尺寸。
+        XCTAssertTrue(WindowLiftAvoidance.shouldSkipNonSettableSize(
+            maximized.offsetBy(dx: 0, dy: 1.5),
+            suppressedFrame: maximized
+        ))
+        // 还原成小窗、移动或再次改变高度后，必须放行重新确认。
+        XCTAssertFalse(WindowLiftAvoidance.shouldSkipNonSettableSize(
+            CGRect(x: 100, y: 100, width: 800, height: 600),
+            suppressedFrame: maximized
+        ))
+        XCTAssertFalse(WindowLiftAvoidance.shouldSkipNonSettableSize(
+            maximized.insetBy(dx: 0, dy: 12),
+            suppressedFrame: maximized
+        ))
+    }
+
+    func testNextLiftCandidateIndexFallsThroughStackedNonSettableWindow() throws {
+        let primaryHeight = geometry.screenFrame.height
+        let maximizedQuartz = WindowLiftAvoidance.quartzFrame(
+            fromAppKit: visibleFrame,
+            primaryScreenHeight: primaryHeight
+        )
+        let context = WindowLiftAvoidanceContext(
+            geometry: geometry,
+            screenCGFrame: geometry.screenFrame,
+            visibleCGFrame: maximizedQuartz,
+            primaryScreenHeight: primaryHeight
+        )
+        // 飞书场景：不可写的辅助窗口 95358 叠在可写主窗 44118 正前方，二者铺满同一区域；
+        // 另有一个属于副屏（x = 1920）的候选，不应被主屏（index 0）挑中。
+        let front = WindowLiftAvoidance.WindowKey(pid: 681, cgWindowID: 95358)
+        let main = WindowLiftAvoidance.WindowKey(pid: 681, cgWindowID: 44118)
+        let otherScreen = WindowLiftAvoidance.WindowKey(pid: 58916, cgWindowID: 43504)
+        let secondaryContext = WindowLiftAvoidanceContext(
+            geometry: geometry,
+            screenCGFrame: CGRect(x: 1920, y: 0, width: 1920, height: 1080),
+            visibleCGFrame: CGRect(x: 1920, y: 0, width: 1920, height: 1080),
+            primaryScreenHeight: primaryHeight
+        )
+        let candidates: [(key: WindowLiftAvoidance.WindowKey, quartzFrame: CGRect)] = [
+            (otherScreen, CGRect(x: 1920, y: 0, width: 1920, height: 1024)),
+            (front, maximizedQuartz),
+            (main, maximizedQuartz)
+        ]
+        let contexts = [context, secondaryContext]
+
+        // 没有不可写标记时，按 z-order 先挑最前面的 95358。
+        XCTAssertEqual(WindowLiftAvoidance.nextLiftCandidateIndex(
+            candidates: candidates,
+            screenIndex: 0,
+            contexts: contexts,
+            excludedKeys: [],
+            sizeNotSettableFrames: [:]
+        ), 1)
+
+        // 95358 在当前尺寸下确认不可写后，同屏回退到主窗 44118，且不会跨屏挑走副屏窗口。
+        XCTAssertEqual(WindowLiftAvoidance.nextLiftCandidateIndex(
+            candidates: candidates,
+            screenIndex: 0,
+            contexts: contexts,
+            excludedKeys: [],
+            sizeNotSettableFrames: [front: visibleFrame]
+        ), 2)
+
+        // 95358 恢复（尺寸变化）后不再跳过；44118 已在本轮处理过时也不重复挑选。
+        let restoredQuartz = WindowLiftAvoidance.quartzFrame(
+            fromAppKit: CGRect(x: 100, y: 100, width: 800, height: 600),
+            primaryScreenHeight: primaryHeight
+        )
+        let restoredCandidates: [(key: WindowLiftAvoidance.WindowKey, quartzFrame: CGRect)] = [
+            (front, restoredQuartz),
+            (main, maximizedQuartz)
+        ]
+        XCTAssertEqual(WindowLiftAvoidance.nextLiftCandidateIndex(
+            candidates: restoredCandidates,
+            screenIndex: 0,
+            contexts: contexts,
+            excludedKeys: [],
+            sizeNotSettableFrames: [front: visibleFrame]
+        ), 0)
+        XCTAssertEqual(WindowLiftAvoidance.nextLiftCandidateIndex(
+            candidates: candidates,
+            screenIndex: 0,
+            contexts: contexts,
+            excludedKeys: [front],
+            sizeNotSettableFrames: [:]
+        ), 2)
+    }
 }

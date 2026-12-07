@@ -780,6 +780,51 @@ enum WindowLiftAvoidance {
         )
     }
 
+    /// A window whose `AXSize` stayed non-settable through the whole confirmation schedule cannot
+    /// be lifted at that frame (e.g. a fixed-size Electron tab / pop-out window). Park it only for
+    /// that exact frame — any move, restore or tab-driven resize allows a fresh attempt.
+    static func shouldSkipNonSettableSize(
+        _ frame: CGRect,
+        suppressedFrame: CGRect?,
+        tolerance: CGFloat = verificationTolerance
+    ) -> Bool {
+        guard let suppressedFrame else { return false }
+        return framesMatch(frame, suppressedFrame, tolerance: tolerance)
+    }
+
+    /// Picks the next lift candidate on one screen from a front-to-back z-ordered list.
+    /// Skips windows owned by another screen, windows already reconciled or tried in this pass,
+    /// and windows parked at an unchanged non-settable `AXSize` frame — so an unresizable
+    /// Electron auxiliary window / tab stacked above the main window does not mask the window
+    /// underneath it.
+    static func nextLiftCandidateIndex(
+        candidates: [(key: WindowKey, quartzFrame: CGRect)],
+        screenIndex: Int,
+        contexts: [WindowLiftAvoidanceContext],
+        excludedKeys: Set<WindowKey>,
+        sizeNotSettableFrames: [WindowKey: CGRect]
+    ) -> Int? {
+        guard contexts.indices.contains(screenIndex) else { return nil }
+        let screenCGFrames = contexts.map(\.screenCGFrame)
+        let primaryScreenHeight = contexts[screenIndex].primaryScreenHeight
+        for (index, candidate) in candidates.enumerated() {
+            guard owningContextIndex(for: candidate.quartzFrame, screenCGFrames: screenCGFrames) == screenIndex,
+                  !excludedKeys.contains(candidate.key) else { continue }
+            let appKitFrame = appKitFrame(
+                fromQuartz: candidate.quartzFrame,
+                primaryScreenHeight: primaryScreenHeight
+            )
+            if shouldSkipNonSettableSize(
+                appKitFrame,
+                suppressedFrame: sizeNotSettableFrames[candidate.key]
+            ) {
+                continue
+            }
+            return index
+        }
+        return nil
+    }
+
     // MARK: - User zoom toggle (double-click on a lifted window's title bar)
 
     /// A frame must sit still this long before it counts as the window's remembered user frame;

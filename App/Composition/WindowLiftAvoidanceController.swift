@@ -12,8 +12,8 @@ struct WindowLiftCGCandidate: Equatable {
 }
 
 struct WindowLiftCGScanResult {
-    /// 每块屏（按传入的 `screenCGFrames` 下标）各自的前台大窗候选；没有的屏不在字典里。
-    let candidatesByScreenIndex: [Int: WindowLiftCGCandidate]
+    /// 每块屏（按传入的 `screenCGFrames` 下标）各自的大窗候选，按从前往后的层级排列；没有的屏不在字典里。
+    let candidatesByScreenIndex: [Int: [WindowLiftCGCandidate]]
     let onScreenFrames: [WindowLiftAvoidance.WindowKey: CGRect]
     let liveWindowKeys: Set<WindowLiftAvoidance.WindowKey>?
 }
@@ -71,16 +71,17 @@ enum WindowLiftCGWindowProbe {
         // One CG list, filtered once per screen. The lift scan has its own gate
         // (`WindowLiftAvoidance.isLiftCandidate`); `frontmostLargeWindow` below stays the
         // fullscreen probe's 0.7-only filter.
-        var candidates: [Int: WindowLiftCGCandidate] = [:]
+        var candidates: [Int: [WindowLiftCGCandidate]] = [:]
         for (index, context) in contexts.enumerated() {
-            if let candidate = frontmostLiftCandidate(
+            let screenCandidates = liftCandidates(
                 in: onScreenList,
                 context: context,
                 excludingPID: selfPID,
                 includesTiles: includesTiles,
                 trackedKeys: trackedKeys
-            ) {
-                candidates[index] = candidate
+            )
+            if !screenCandidates.isEmpty {
+                candidates[index] = screenCandidates
             }
         }
         return WindowLiftCGScanResult(
@@ -146,13 +147,15 @@ enum WindowLiftCGWindowProbe {
         return nil
     }
 
-    private static func frontmostLiftCandidate(
+    /// All lift candidates on one screen, front-to-back (`nextLiftCandidateIndex` walks this list).
+    private static func liftCandidates(
         in list: [[String: Any]],
         context: WindowLiftAvoidanceContext,
         excludingPID selfPID: pid_t,
         includesTiles: Bool,
         trackedKeys: Set<WindowLiftAvoidance.WindowKey>
-    ) -> WindowLiftCGCandidate? {
+    ) -> [WindowLiftCGCandidate] {
+        var candidates: [WindowLiftCGCandidate] = []
         for info in list {
             guard number(in: info, key: kCGWindowLayer)?.intValue == 0,
                   let key = windowKey(in: info),
@@ -170,9 +173,9 @@ enum WindowLiftCGWindowProbe {
                   ) else {
                 continue
             }
-            return WindowLiftCGCandidate(key: key, quartzFrame: bounds)
+            candidates.append(WindowLiftCGCandidate(key: key, quartzFrame: bounds))
         }
-        return nil
+        return candidates
     }
 
     private static func windowKey(in info: [String: Any]) -> WindowLiftAvoidance.WindowKey? {
@@ -304,6 +307,12 @@ final class WindowLiftAvoidanceController {
     /// Suppressed keys cleared by `.afterAppAnswer`. Subset of `suppressedFrames.keys`, disjoint from
     /// `userEraSuppressedKeys`, same three writers.
     private var detourCarries: [WindowLiftAvoidance.WindowKey: DetourCarry] = [:]
+    /// Windows whose `AXSize` stayed non-settable through the whole validation schedule, mapped to
+    /// the native frame where that was confirmed. This is an unsupported window (e.g. a fixed-size
+    /// Electron tab / pop-out), not an app fighting the lift: no standoff rounds, no `didNotApply`
+    /// issue log, and the scan can fall through to a resizable window behind it. Cleared as soon as
+    /// the window's frame changes.
+    private var sizeNotSettableFrames: [WindowLiftAvoidance.WindowKey: CGRect] = [:]
     private var observationWatermarks: [WindowLiftAvoidance.WindowKey: UInt64] = [:]
     private var validationGenerations: [WindowLiftAvoidance.WindowKey: UInt64] = [:]
     private var lastTraceClassifications: [
@@ -556,6 +565,7 @@ final class WindowLiftAvoidanceController {
         lastContexts = []
         sessionContexts.removeAll()
         userFrames.removeAll()
+        sizeNotSettableFrames.removeAll()
         lastDoubleClick = nil
     }
 
@@ -905,6 +915,7 @@ final class WindowLiftAvoidanceController {
         guard contexts != lastContexts else { return }
         observationWatermarks.removeAll()
         clearAllSuppressions()
+        sizeNotSettableFrames.removeAll()
         scanGeneration &+= 1
         scanTask?.cancel()
         scanTask = nil
@@ -947,19 +958,42 @@ final class WindowLiftAvoidanceController {
         )
         rememberUserFrames(result.onScreenFrames, contexts: contexts)
 
-        // 每块屏各自的候选；跨屏窗口只归面积主体所在的那块屏。后台 app 的贴底窗口
-        // 也按同一规则避让，按屏序取第一个能过全部闸的候选即可。
         let screenCGFrames = contexts.map(\.screenCGFrame)
+        // 窗口一旦离开被标记时的尺寸（还原、拖动、切标签），就清掉不可写标记；这样即使用户
+        // 之后再次双击放大回同一尺寸，也会重新走一遍完整的确认流程。
+        for (key, parkedFrame) in sizeNotSettableFrames {
+            guard let quartzFrame = result.onScreenFrames[key],
+                  let ownerIndex = WindowLiftAvoidance.owningContextIndex(for: quartzFrame, screenCGFrames: screenCGFrames) else { continue }
+            let appKitFrame = WindowLiftAvoidance.appKitFrame(
+                fromQuartz: quartzFrame,
+                primaryScreenHeight: contexts[ownerIndex].primaryScreenHeight
+            )
+            if !WindowLiftAvoidance.shouldSkipNonSettableSize(appKitFrame, suppressedFrame: parkedFrame) {
+                sizeNotSettableFrames.removeValue(forKey: key)
+            }
+        }
+
+        // 每块屏各自的候选（从前到后）；跨屏窗口只归面积主体所在的那块屏。前台不可写窗口
+        // （如飞书固定尺寸的标签页 / 弹窗）跳过后继续尝试同屏后面的可写窗口。
         for (index, context) in contexts.enumerated() {
-            guard let candidate = result.candidatesByScreenIndex[index],
-                  WindowLiftAvoidance.owningContextIndex(for: candidate.quartzFrame, screenCGFrames: screenCGFrames) == index,
-                  !reconciledKeys.contains(candidate.key) else { continue }
-            if handleScanCandidate(
-                candidate,
-                context: context,
-                observationGeneration: observationGeneration
+            let candidates = result.candidatesByScreenIndex[index] ?? []
+            var excludedKeys = reconciledKeys
+            while let pick = WindowLiftAvoidance.nextLiftCandidateIndex(
+                candidates: candidates.map { (key: $0.key, quartzFrame: $0.quartzFrame) },
+                screenIndex: index,
+                contexts: contexts,
+                excludedKeys: excludedKeys,
+                sizeNotSettableFrames: sizeNotSettableFrames
             ) {
-                return
+                let candidate = candidates[pick]
+                if handleScanCandidate(
+                    candidate,
+                    context: context,
+                    observationGeneration: observationGeneration
+                ) {
+                    return
+                }
+                excludedKeys.insert(candidate.key)
             }
         }
     }
@@ -1362,6 +1396,14 @@ final class WindowLiftAvoidanceController {
             case .settable:
                 break
             case .notSettable:
+                // Electron / tab-group windows (e.g. Feishu) can report AXSize non-settable while a
+                // double-click zoom or tab switch is still settling, or while AXFullScreen lags.
+                // Give it the same 0/100/250ms confirmation schedule as fullscreen / minimized
+                // instead of giving up on the first (0ms) sample.
+                guard index == schedule.deadlines.index(before: schedule.deadlines.endIndex) else {
+                    lastTransientStage = .sizeNotSettable
+                    continue
+                }
                 return .unsupported(.sizeNotSettable)
             case .unread:
                 lastTransientStage = .capabilityUnavailable
@@ -2083,18 +2125,29 @@ final class WindowLiftAvoidanceController {
             )
 
         case let .unsupportedValidation(stage):
-            let transition = WindowLiftAvoidance.reduce(
-                state: states[key] ?? .idle,
-                event: .writeFailed(
-                    generation: generation,
-                    at: finishedAt,
-                    reliftCount: attempt.reliftCount
+            if stage == .sizeNotSettable {
+                // Genuinely non-resizable at this frame: park quietly instead of burning standoff
+                // rounds and logging a bogus `didNotApply` lift-stop issue. The next scan can also
+                // fall through to a resizable window stacked behind this one.
+                sizeNotSettableFrames[key] = attempt.nativeFrame
+                logger.info(
+                    "lift skip non-settable size pid=\(key.pid, privacy: .public) wid=\(key.cgWindowID, privacy: .public)"
                 )
-            )
-            store(transition.state, for: key)
-            logger.error(
-                "lift validation unsupported pid=\(key.pid, privacy: .public) wid=\(key.cgWindowID, privacy: .public) stage=\(stage.rawValue, privacy: .public)"
-            )
+                clearManagedSession(for: key, cancelWriter: false, reason: stage.rawValue)
+            } else {
+                let transition = WindowLiftAvoidance.reduce(
+                    state: states[key] ?? .idle,
+                    event: .writeFailed(
+                        generation: generation,
+                        at: finishedAt,
+                        reliftCount: attempt.reliftCount
+                    )
+                )
+                store(transition.state, for: key)
+                logger.error(
+                    "lift validation unsupported pid=\(key.pid, privacy: .public) wid=\(key.cgWindowID, privacy: .public) stage=\(stage.rawValue, privacy: .public)"
+                )
+            }
 
         case let .externalFrame(actualQuartzFrame, anomalies):
             logWriteAnomalies(anomalies, for: key, terminal: false)
@@ -2209,10 +2262,11 @@ final class WindowLiftAvoidanceController {
     }
 
     private func removeStates(forPID pid: pid_t) {
-        let keys = Set(states.keys).union(suppressedFrames.keys).filter { $0.pid == pid }
+        let keys = Set(states.keys).union(suppressedFrames.keys).union(sizeNotSettableFrames.keys).filter { $0.pid == pid }
         for key in keys {
             clearManagedSession(for: key, cancelWriter: true, reason: "applicationTerminated")
         }
+        sizeNotSettableFrames = sizeNotSettableFrames.filter { $0.key.pid != pid }
     }
 
     private func pruneDeadWindowStates(
@@ -2220,13 +2274,14 @@ final class WindowLiftAvoidanceController {
         observationGeneration: UInt64
     ) {
         let deadKeys = WindowLiftAvoidance.prunableDeadWindowKeys(
-            tracked: Set(states.keys).union(suppressedFrames.keys),
+            tracked: Set(states.keys).union(suppressedFrames.keys).union(sizeNotSettableFrames.keys),
             live: liveWindowKeys,
             observationGeneration: observationGeneration,
             observationWatermarks: observationWatermarks
         )
         for key in deadKeys {
             observationWatermarks[key] = observationGeneration
+            sizeNotSettableFrames.removeValue(forKey: key)
             clearManagedSession(for: key, cancelWriter: true, reason: "deadWindowPrune")
         }
     }

@@ -88,18 +88,27 @@ SPARKLE="$APP/Contents/Frameworks/Sparkle.framework"
 [[ -d "$SPARKLE" ]] || { echo "error: 构建产物里没有嵌入 Sparkle.framework" >&2; exit 1; }
 # 两个 XPC 服务只给沙箱宿主用，发布包也不带；必须在签框架**之前**删，否则封印对不上内容。
 rm -rf "$SPARKLE/Versions/B/XPCServices"
+
+# 本地自签名证书没有 Team ID：一旦加 --options runtime，dyld 会按 Team ID 校验内嵌框架，
+# 主程序与 Sparkle 都是「not set」也会被拒载（OS_REASON_DYLD，启动即崩）。回退分支与
+# build_and_run.sh 一致，不加 runtime / --timestamp（自签名也无法向 Apple 取安全时间戳），
+# TCC 认的是同一张证书链 + bundle id，辅助功能授权不受影响。
+RUNTIME_FLAGS=(--options runtime --timestamp)
+if [[ "$IDENTITY" == "$FALLBACK_IDENTITY" ]]; then
+  RUNTIME_FLAGS=()
+fi
+
 echo "==> 由内向外签 Sparkle 的嵌套代码…"
 for nested in "$SPARKLE/Versions/B/Updater.app" "$SPARKLE/Versions/B/Autoupdate"; do
   [[ -e "$nested" ]] || { echo "error: Sparkle 缺少预期的嵌套代码：$nested" >&2; exit 1; }
-  codesign --force --sign "$IDENTITY" --options runtime --timestamp "$nested"
+  codesign --force --sign "$IDENTITY" ${RUNTIME_FLAGS[@]+"${RUNTIME_FLAGS[@]}"} "$nested"
 done
-codesign --force --sign "$IDENTITY" --options runtime --timestamp "$SPARKLE"
+codesign --force --sign "$IDENTITY" ${RUNTIME_FLAGS[@]+"${RUNTIME_FLAGS[@]}"} "$SPARKLE"
 
-echo "==> 用「${IDENTITY}」签名（hardened runtime + entitlements）…"
+echo "==> 用「${IDENTITY}」签名（entitlements${RUNTIME_FLAGS:+ + hardened runtime}）…"
 codesign --force \
   --sign "$IDENTITY" \
-  --options runtime \
-  --timestamp \
+  ${RUNTIME_FLAGS[@]+"${RUNTIME_FLAGS[@]}"} \
   --entitlements "$ENTITLEMENTS" \
   "$APP"
 
@@ -117,9 +126,11 @@ grep -q 'com.apple.security.automation.apple-events' <<<"$SIGNED_ENTS" \
 # 先落进变量再判，**不要写成 `codesign … | grep -q`**：`grep -q` 命中就立刻关掉管道，
 # codesign 吃到 SIGPIPE 退出码非零，在 `set -o pipefail` 下整条管道被判失败——签名明明
 # 是对的，脚本却报「没有 hardened runtime 标志」（2026-08-19 实际撞上）。
-SIGNED_INFO="$(codesign -dvvv "$APP" 2>&1 || true)"
-grep -q 'flags=.*runtime' <<<"$SIGNED_INFO" \
-  || { echo "error: 签名后的 app 没有 hardened runtime 标志" >&2; exit 1; }
+if [[ ${#RUNTIME_FLAGS[@]} -gt 0 ]]; then
+  SIGNED_INFO="$(codesign -dvvv "$APP" 2>&1 || true)"
+  grep -q 'flags=.*runtime' <<<"$SIGNED_INFO" \
+    || { echo "error: 签名后的 app 没有 hardened runtime 标志" >&2; exit 1; }
+fi
 
 echo "==> 退出正在运行的实例…"
 pkill -x "$BUILT_NAME" >/dev/null 2>&1 || true

@@ -991,7 +991,9 @@ final class WindowLiftAvoidanceController {
                     context: context,
                     observationGeneration: observationGeneration
                 ) {
-                    return
+                    // 本屏已交给一个候选处理后，继续扫描其余屏——否则某块屏上的候选
+                    // （尤其是校验失败被立即清理的窗口）会让其他屏永远轮不到。
+                    break
                 }
                 excludedKeys.insert(candidate.key)
             }
@@ -1363,6 +1365,11 @@ final class WindowLiftAvoidanceController {
                 continue
             }
             guard role == (kAXWindowRole as String) else { return .unsupported(.unsupportedRole) }
+            let subrole = reader.stringAttribute(
+                kAXSubroleAttribute as CFString,
+                from: element,
+                maxAttempts: 1
+            )
             if reader.boolAttribute("AXFullScreen" as CFString, from: element, maxAttempts: 1) == true {
                 guard index == schedule.deadlines.index(before: schedule.deadlines.endIndex) else {
                     lastTransientStage = .fullscreen
@@ -1396,13 +1403,16 @@ final class WindowLiftAvoidanceController {
             case .settable:
                 break
             case .notSettable:
-                // Electron / tab-group windows (e.g. Feishu) can report AXSize non-settable while a
-                // double-click zoom or tab switch is still settling, or while AXFullScreen lags.
-                // Give it the same 0/100/250ms confirmation schedule as fullscreen / minimized
-                // instead of giving up on the first (0ms) sample.
+                // Standard windows report AXSize non-settable while macOS's double-click zoom /
+                // tiling animation (~300–600ms) is still running: keep it transient so a later
+                // poll retries after the animation settles. Only non-standard overlays (e.g.
+                // Feishu's WatermarkWidget, AXUnknown) are parked as permanently non-resizable.
                 guard index == schedule.deadlines.index(before: schedule.deadlines.endIndex) else {
                     lastTransientStage = .sizeNotSettable
                     continue
+                }
+                if WindowLiftAvoidance.isTransientNonSettableSize(subrole: subrole) {
+                    return .transient(.sizeNotSettable)
                 }
                 return .unsupported(.sizeNotSettable)
             case .unread:
@@ -2067,8 +2077,15 @@ final class WindowLiftAvoidanceController {
         generation: UInt64,
         context: WindowLiftAvoidanceContext
     ) -> Bool {
+        // 与 handleScanCandidate 同一准入门禁：多屏下另一块屏的窗口处于后台也要照常避让，
+        // 否则后台候选会反复 writing → cancelled → 重新入候选，空转并挤占本轮其他窗口。
         guard hostContexts().contains(context),
-              NSRunningApplication(processIdentifier: key.pid)?.isActive == true,
+              let app = NSRunningApplication(processIdentifier: key.pid),
+              Self.applicationMeetsLiftRequirements(
+                  isActive: app.isActive,
+                  isTerminated: app.isTerminated,
+                  activationPolicy: app.activationPolicy
+              ),
               case let .writing(attempt) = states[key],
               attempt.generation == generation else {
             return false
@@ -2116,12 +2133,14 @@ final class WindowLiftAvoidanceController {
             )
             // Validation has not written the window yet. A moving zoom candidate must return to
             // idle so the next global sample can establish a fresh native frame — except mid
-            // standoff, where a plain clear would hand the next lift a fresh budget.
+            // standoff, where a plain clear would hand the next lift a fresh budget. A window
+            // still reporting non-settable AXSize during a zoom animation is never suppressed.
             clearManagedSession(
                 for: key,
                 cancelWriter: false,
                 reason: stage.rawValue,
-                suppression: attempt.standoffRounds > 0 ? .afterAppAnswer : .none
+                suppression: attempt.standoffRounds > 0 && stage != .sizeNotSettable
+                    ? .afterAppAnswer : .none
             )
 
         case let .unsupportedValidation(stage):

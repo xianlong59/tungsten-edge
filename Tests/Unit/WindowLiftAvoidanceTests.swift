@@ -1816,6 +1816,16 @@ final class WindowLiftAvoidanceTests: XCTestCase {
         ))
     }
 
+    func testTransientNonSettableSizeDistinguishesStandardWindowsFromOverlays() {
+        // 标准主窗（含未实现 AXSubrole 的 App）在双击放大动画期间不可写属于瞬态，不能进跳过名单。
+        XCTAssertTrue(WindowLiftAvoidance.isTransientNonSettableSize(subrole: "AXStandardWindow"))
+        XCTAssertTrue(WindowLiftAvoidance.isTransientNonSettableSize(subrole: nil))
+        // 飞书 WatermarkWidget 等非标准悬浮窗（AXUnknown / AXDialog 等）才是永久不可写。
+        XCTAssertFalse(WindowLiftAvoidance.isTransientNonSettableSize(subrole: "AXUnknown"))
+        XCTAssertFalse(WindowLiftAvoidance.isTransientNonSettableSize(subrole: "AXDialog"))
+        XCTAssertFalse(WindowLiftAvoidance.isTransientNonSettableSize(subrole: "AXFloatingWindow"))
+    }
+
     func testNextLiftCandidateIndexFallsThroughStackedNonSettableWindow() throws {
         let primaryHeight = geometry.screenFrame.height
         let maximizedQuartz = WindowLiftAvoidance.quartzFrame(

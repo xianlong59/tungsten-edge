@@ -780,6 +780,15 @@ enum WindowLiftAvoidance {
         )
     }
 
+    /// A standard window (`AXStandardWindow`, or an app that omits `AXSubrole`) can report `AXSize`
+    /// non-settable while macOS's double-click zoom / tiling animation is still running (~300–600ms,
+    /// longer than the 250ms confirmation schedule). That is transient: keep re-probing on later
+    /// scans instead of parking the window. Non-standard overlays (e.g. Feishu's `WatermarkWidget`
+    /// with `AXUnknown` subrole) never become resizable and may be parked.
+    static func isTransientNonSettableSize(subrole: String?) -> Bool {
+        subrole == nil || subrole == "AXStandardWindow"
+    }
+
     /// A window whose `AXSize` stayed non-settable through the whole confirmation schedule cannot
     /// be lifted at that frame (e.g. a fixed-size Electron tab / pop-out window). Park it only for
     /// that exact frame — any move, restore or tab-driven resize allows a fresh attempt.
